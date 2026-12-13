@@ -1,8 +1,8 @@
 """
 Filename: _01_page_market_monitor_sync_nasdaq_tech_eod.py
 Description: ⚡ 納指科技先鋒版 EOD 批處理大腦 (自動收集 Nasdaq + NYSE 科技龍頭)
-- 🎯 三大機構級提純標準 (股價 >= $5.0, 日均成交額 >= $300萬, 市值 >= 3億)
-- 🎯 輸出科技專屬 17 欄指標矩陣 (對齊 QQQ)
+- 🎯 三大機構級提純標準 (股價 >= $5.0, 日均成交額 >= $300萬, 20日均量 >= 10萬股)
+- 🎯 輸出科技專屬 12 欄指標矩陣 (含 Date) (對齊 QQQ)
 - 💾 輸出檔案: _01_page_market_monitor_nasdaq_tech_monitor_history.csv
 """
 
@@ -94,31 +94,39 @@ def run_tech_eod_pipeline():
 
     if idx_raw is None or idx_raw.empty:
         print("❌ 基準指數 QQQ/SMH 下載失敗。")
-        return
+        raise RuntimeError("基準指數 QQQ/SMH 下載失敗，取消寫入 CSV。")
 
     idx_c_df, _ = extract_close_and_volume(idx_raw, CORE_INDICES)
     
     universe = collect_tech_universe()
-    if not universe: return
+    if not universe: raise RuntimeError("無法取得科技候選名單，取消寫入 CSV。")
 
     chunk_size = 80
     chunks = [universe[i:i + chunk_size] for i in range(0, len(universe), chunk_size)]
     
     all_closes = [idx_c_df]
-    all_volumes = []
-    
-    print("\n🚀 啟動批次下載 (拉取 2 年真實日線行情)...")
+    all_volumes, failed_chunks = [], []
+    print(f"\n啟動批次下載 (共 {len(chunks)} 批，timeout=25s，最多重試 3 次)...")
     for idx, chunk in enumerate(chunks):
-        print(f"📦 正在下載批次 [{idx+1}/{len(chunks)}] (每批 {len(chunk)} 隻)...", end="\r")
-        try:
-            raw = yf.download(chunk, period="2y", interval="1d", auto_adjust=True, progress=False, threads=True, timeout=15)
-            c_chunk, v_chunk = extract_close_and_volume(raw, chunk)
-            if c_chunk is not None and not c_chunk.empty: all_closes.append(c_chunk)
-            if v_chunk is not None and not v_chunk.empty: all_volumes.append(v_chunk)
-        except Exception: pass
+        print(f"   下載批次 [{idx+1}/{len(chunks)}] ({len(chunk)} 隻)...", end="\r")
+        ok, err = False, "empty"
+        for att in range(3):
+            try:
+                raw = yf.download(chunk, period="2y", interval="1d", auto_adjust=True, progress=False, threads=True, timeout=25)
+                c_ck, v_ck = extract_close_and_volume(raw, chunk)
+                if c_ck is not None and not c_ck.empty and v_ck is not None and not v_ck.empty:
+                    all_closes.append(c_ck); all_volumes.append(v_ck); ok = True; break
+                err = "empty_df"
+            except Exception as e:
+                err = str(e)
+            time.sleep(1.5 * (att + 1))
+        if not ok:
+            failed_chunks.append((idx + 1, err))
+            print(f"\n⚠️ 批次 [{idx+1}/{len(chunks)}] 重試 3 次失敗: {err}")
         time.sleep(0.15)
-
-    print("\n⚙️ 正在清洗並對齊收盤價與成交量矩陣...")
+    if failed_chunks:
+        raise RuntimeError(f"EOD 有 {len(failed_chunks)}/{len(chunks)} 批失敗，拒絕覆寫 CSV: {failed_chunks[:3]}")
+    print("\n正在清洗並對齊收盤價與成交量矩陣...")
     df_c_raw = pd.concat(all_closes, axis=1)
     df_c = df_c_raw.loc[:, ~df_c_raw.columns.duplicated()].dropna(how='all')
     df_v_raw = pd.concat(all_volumes, axis=1)
@@ -193,25 +201,34 @@ def run_tech_eod_pipeline():
         "Median_Dist_52W": median_dist_52w.values,
         "Min_Idx_vs_50MA": qqq_vs_50.values, # 以 QQQ 取代 SPY
         "Valid_Count": valid_cnt.values.astype(int)
-    }).set_index("Date").tail(160)
-
-    if df_output.empty:
-        print("❌ 計算結果為空，取消寫入。")
-        return
-
+    }).set_index("Date")
+    df_output = df_output[~df_output.index.duplicated(keep="last")].sort_index()
+    if df_output.empty: raise RuntimeError("計算結果為空，取消寫入 CSV。")
+    new_vc = int(df_output["Valid_Count"].iloc[-1])
+    if new_vc < 800: raise RuntimeError(f"有效股數過低 ({new_vc} < 800)，取消寫入 CSV。")
+    if os.path.exists(OUTPUT_CSV):
+        df_old = pd.read_csv(OUTPUT_CSV)
+        df_old["Date"] = df_old["Date"].astype(str).str[:10]
+        df_old = df_old.drop_duplicates("Date", keep="last").set_index("Date").sort_index()
+        if not df_old.empty:
+            med_vc = float(df_old["Valid_Count"].tail(20).median())
+            if med_vc > 0 and new_vc < med_vc * 0.80:
+                raise RuntimeError(f"有效股數異常暴跌 ({new_vc} vs 近20日中位 {med_vc:.0f})，取消寫入 CSV。")
+            last_old = str(df_old.index.max())
+            if str(df_output.index.max()) < last_old:
+                raise RuntimeError(f"新抓取日期 ({df_output.index.max()}) 舊於現有 CSV ({last_old})，取消寫入。")
+            df_output = pd.concat([df_old.loc[df_old.index < last_old], df_output.loc[df_output.index >= last_old]])[df_output.columns]
+            df_output = df_output[~df_output.index.duplicated(keep="last")].sort_index()
+    else:
+        df_output = df_output.tail(320)
+    df_output.index.name = "Date"
     tmp_csv = f"{OUTPUT_CSV}.tmp_{os.getpid()}_{int(time.time()*1000)}"
     try:
-        df_output.to_csv(tmp_csv)
-        os.replace(tmp_csv, OUTPUT_CSV)
+        df_output.to_csv(tmp_csv); os.replace(tmp_csv, OUTPUT_CSV)
     except Exception as e:
-        print(f"⚠️ 原子寫入失敗: {e}")
-        df_output.to_csv(OUTPUT_CSV)
-
-    elapsed = round((time.time() - start_time) / 60, 2)
-    print("\n" + "="*70)
-    print(f"✅ [科技版 EOD 完成] 已寫入：{OUTPUT_CSV} (耗時: {elapsed} 分鐘)")
-    print(f"📊 提純後有效純血科技股總數：{df_output['Valid_Count'].iloc[-1]} 隻 (覆蓋 Nasdaq ＋ NYSE AI龍頭)")
-    print("="*70)
+        if os.path.exists(tmp_csv): os.remove(tmp_csv)
+        raise RuntimeError(f"原子寫入 CSV 失敗: {e}")
+    print(f"\n[科技版 EOD 完成] 唯增寫入 {OUTPUT_CSV} ({len(df_output)} 日 | 最新 {df_output.index[-1]} | VC={new_vc} | {round((time.time()-start_time)/60,2)}m)")
 
 if __name__ == "__main__":
     run_tech_eod_pipeline()

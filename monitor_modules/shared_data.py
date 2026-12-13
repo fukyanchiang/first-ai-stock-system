@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import time
@@ -105,7 +106,8 @@ def ensure_tech_eod_up_to_date(expected_latest_date, force_try=False):
         st.warning("⚠️ 找不到 `_01_page_market_monitor_sync_nasdaq_tech_eod.py`，暫以現有本地數據顯示。")
         return False
     except Exception as e:
-        st.warning(f"⚠️ 納指科技底層市寬自動同步受限: {e}，暫以現有本地數據運行。")
+        err_msg = str(e).strip().rstrip("。.")
+        st.warning(f"⚠️ 納指科技底層市寬自動同步受限: {err_msg}，暫以現有本地數據運行。")
         return False
 
 def check_and_auto_sync_active2500():
@@ -135,10 +137,10 @@ def check_and_auto_sync_active2500():
         pass
 
 def fetch_master_market_data():
-    """帶超時與防禦的大盤日線抓取 (放寬至 25 秒)"""
+    """帶超時與防禦的大盤日線抓取 (放寬至 25 秒，3 年日線確保 320 日快取完整預熱 200/252 日窗口)"""
     tickers = ["SPY", "QQQ", "^VIX", "HYG", "IEF", "GC=F", "^TNX"]
     try:
-        raw = yf.download(tickers, period="2y", auto_adjust=True, progress=False, threads=True, timeout=25)
+        raw = yf.download(tickers, period="3y", auto_adjust=True, progress=False, threads=True, timeout=25)
         if raw is None or raw.empty: return None
         close = raw['Close'].copy() if isinstance(raw.columns, pd.MultiIndex) else raw.copy()
         if hasattr(close.index, 'tz') and close.index.tz is not None:
@@ -149,4 +151,3 @@ def fetch_master_market_data():
     except Exception as e:
         print(f"❌ 行情下載異常: {e}")
         return None
-

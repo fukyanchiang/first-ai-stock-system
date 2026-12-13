@@ -1,22 +1,25 @@
-import sys
-import json
-import time
-import importlib
-from datetime import datetime, timedelta
+import os
 import numpy as np
 import pandas as pd
-import streamlit as st
-import streamlit.components.v1 as components
-import yfinance as yf
-import plotly.graph_objects as go
-
 from monitor_modules.shared_data import *
 from monitor_modules.nasdaq_tech_engine import *
 from monitor_modules.sp2270_engine import *
 
-# =========================================================
-# 🧠 核心矩陣引擎 (大盤 120 日原裝 · 科技先鋒 160 日對齊冠軍大腦)
-# =========================================================
+TECH_HIST_BREADTH_CSV = "_01_nasdaq_tech_breadth_2004_2026.csv"
+
+
+def _safe_row_float(row_s, col_name, default_val):
+    if col_name in row_s and pd.notnull(row_s[col_name]):
+        return float(row_s[col_name])
+    return float(default_val)
+
+
+def _safe_row_int(row_s, col_name, default_val):
+    if col_name in row_s and pd.notnull(row_s[col_name]):
+        return int(round(float(row_s[col_name])))
+    return int(default_val)
+
+
 def build_120d_master_matrix(close_df, is_tech=False):
     if close_df is None or 'SPY' not in close_df:
         return [], {"active": False, "badge_text": "未亮"}, {"active": False, "badge_text": "未亮"}, {"active": False, "badge_text": "未亮"}
@@ -30,7 +33,9 @@ def build_120d_master_matrix(close_df, is_tech=False):
     df_act = pd.DataFrame()
     if os.path.exists(target_csv):
         try:
-            df_act = pd.read_csv(target_csv).set_index("Date")
+            df_act = pd.read_csv(target_csv)
+            df_act["Date"] = df_act["Date"].astype(str).str[:10]
+            df_act = df_act.set_index("Date")
             df_act = df_act[~df_act.index.duplicated(keep='last')]
         except Exception:
             df_act = pd.DataFrame()
@@ -39,6 +44,22 @@ def build_120d_master_matrix(close_df, is_tech=False):
     # ⚡ 分支 A：納指科技先鋒 — 100% 嚴格對齊 _01_backtest_nasdaq_tech_signals.py
     # =====================================================================
     if is_tech:
+        df_hist_tech = pd.DataFrame()
+        if os.path.exists(TECH_HIST_BREADTH_CSV):
+            try:
+                df_hist_tech = pd.read_csv(TECH_HIST_BREADTH_CSV)
+                df_hist_tech["Date"] = df_hist_tech["Date"].astype(str).str[:10]
+                df_hist_tech = df_hist_tech.sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
+                w5_u = df_hist_tech["Up_4Pct"].rolling(5, min_periods=1).sum()
+                w5_d = df_hist_tech["Down_4Pct"].rolling(5, min_periods=1).sum()
+                df_hist_tech["Ratio_5D"] = (w5_u / w5_d.replace(0, np.nan)).fillna(1.0).round(2)
+                w10_u = df_hist_tech["Up_4Pct"].rolling(10, min_periods=1).sum()
+                w10_d = df_hist_tech["Down_4Pct"].rolling(10, min_periods=1).sum()
+                df_hist_tech["Ratio_10D"] = (w10_u / w10_d.replace(0, np.nan)).fillna(1.0).round(2)
+                df_hist_tech = df_hist_tech.set_index("Date")
+            except Exception:
+                df_hist_tech = pd.DataFrame()
+
         c_full = qqq_s.copy()
         spy_full = spy_s.reindex(c_full.index).ffill().bfill()
         vix_full = vix_s.reindex(c_full.index).ffill().bfill()
@@ -72,7 +93,7 @@ def build_120d_master_matrix(close_df, is_tech=False):
         vix_diff_full = vix_full - vix_ma5_full
 
         c_vals = c_full.values
-        days_to_calc = min(len(c_full), 160)
+        days_to_calc = min(len(c_full), 320)
         raw_list = []
 
         for idx_pos in range(len(c_full) - days_to_calc, len(c_full)):
@@ -106,19 +127,24 @@ def build_120d_master_matrix(close_df, is_tech=False):
             lb60 = max(0, idx_pos - 60)
             days_from_swing = int(idx_pos - (lb60 + int(np.argmax(c_vals[lb60:idx_pos + 1]))))
 
-            if not df_act.empty and dt_str in df_act.index:
-                r_act = df_act.loc[dt_str]
-                p50_val = float(r_act.get("Pct_Above_50MA", 50.0))
-                p200_val = float(r_act.get("Pct_Above_200MA", 50.0))
-                dist_col = "Median_Dist_52W" if "Median_Dist_52W" in r_act else "Dist_52W"
-                m_val = float(r_act.get(dist_col, -18.0))
-                top30_val = float(r_act.get("Top30_Dist_52W", -10.0))
-                up_4_val = int(r_act.get("Up_4Pct", 0))
-                dn_4_val = int(r_act.get("Down_4Pct", 0))
-                r5_val = float(r_act.get("Ratio_5D", 1.0))
-                r10_val = float(r_act.get("Ratio_10D", 1.0))
-                p40_val = float(r_act.get("Pct_Above_40MA", 50.0))
-                valid_cnt = int(r_act.get("Valid_Count", default_count))
+            r_src = None
+            if not df_hist_tech.empty and dt_str in df_hist_tech.index:
+                r_src = df_hist_tech.loc[dt_str]
+            elif not df_act.empty and dt_str in df_act.index:
+                r_src = df_act.loc[dt_str]
+
+            if r_src is not None:
+                p50_val = _safe_row_float(r_src, "Pct_Above_50MA", 50.0)
+                p200_val = _safe_row_float(r_src, "Pct_Above_200MA", 50.0)
+                dist_col = "Median_Dist_52W" if "Median_Dist_52W" in r_src else "Dist_52W"
+                m_val = _safe_row_float(r_src, dist_col, -18.0)
+                top30_val = _safe_row_float(r_src, "Top30_Dist_52W", -10.0)
+                up_4_val = _safe_row_int(r_src, "Up_4Pct", 0)
+                dn_4_val = _safe_row_int(r_src, "Down_4Pct", 0)
+                r5_val = _safe_row_float(r_src, "Ratio_5D", 1.0)
+                r10_val = _safe_row_float(r_src, "Ratio_10D", 1.0)
+                p40_val = _safe_row_float(r_src, "Pct_Above_40MA", round(float(p50_val * 0.95), 1))
+                valid_cnt = _safe_row_int(r_src, "Valid_Count", default_count)
             else:
                 p50_val = round(float(np.clip(53.3 + d50 * 1.5, 15.0, 85.0)), 1)
                 p200_val = round(float(np.clip(p50_val * 0.9 + 15.0, 25.0, 90.0)), 1)
@@ -183,7 +209,7 @@ def build_120d_master_matrix(close_df, is_tech=False):
     bench_ret = np.log(bench_s / bench_s.shift(1).replace(0, np.nan))
     bench_vol21 = (bench_ret.rolling(21, min_periods=1).std() * np.sqrt(252) * 100.0).round(1).fillna(9.9)
 
-    days_to_calc = min(len(bench_s), 120)
+    days_to_calc = min(len(bench_s), 320)
     raw_list = []
 
     for idx_pos in range(len(bench_s) - days_to_calc, len(bench_s)):
@@ -279,4 +305,3 @@ def build_120d_master_matrix(close_df, is_tech=False):
 
     sig_early, sig_bottom, sig_rally = compute_dynamic_three_signals(raw_list, is_tech=False)
     return raw_list[::-1], sig_early, sig_bottom, sig_rally
-

@@ -249,7 +249,7 @@ def render_page_market_monitor():
                 <div style='{badge2_style}'>{sig_bottom.get('badge_text', '未亮')}</div>
             </div>
             <div style='margin-bottom: 16px;'>
-                <span style='font-size: 32px; font-weight: 800; color: #0f172a;'>{bt_bot.get('title_wins', '17 / 22 次')}</span>
+                <span style='font-size: 32px; font-weight: 800; color: #0f172a;'>{bt_bot.get('title_wins', '-- / -- 次')}</span>
                 <span style='font-size: 14px; color: #334155; margin-left: 6px;'>一年後{bench_name}升</span>
             </div>
             <table style='width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px;'>
@@ -261,13 +261,13 @@ def render_page_market_monitor():
                     </tr>
                 </thead>
                 <tbody style='color: #1e293b;'>
-                    <tr><td style='padding: 7px 0; color: #475569;'>60 日後</td><td style='text-align: right; font-weight: 700;'>{bt_bot.get('ret_60d', '+8.3%')}</td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_60d', '+2.4%')}</td></tr>
-                    <tr><td style='padding: 7px 0; color: #475569;'>一年後</td><td style='text-align: right; font-weight: 700;'>{bt_bot.get('ret_1y', '+17.2%')}</td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_1y', '+6.4%')}</td></tr>
-                    <tr><td style='padding: 7px 0; color: #475569;'>副燈（空心）</td><td style='text-align: right;'><div style='font-weight: 700;'>{bt_bot.get('sub_ret', '+4.3%')}</div><div style='font-size: 11px; color: #94a3b8;'>{bt_bot.get('sub_count', '13 次，60 日後')}</div></td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_60d', '+3.9%')}</td></tr>
+                    <tr><td style='padding: 7px 0; color: #475569;'>60 日後</td><td style='text-align: right; font-weight: 700;'>{bt_bot.get('ret_60d', '--')}</td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_60d', '--')}</td></tr>
+                    <tr><td style='padding: 7px 0; color: #475569;'>一年後</td><td style='text-align: right; font-weight: 700;'>{bt_bot.get('ret_1y', '--')}</td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_1y', '--')}</td></tr>
+                    <tr><td style='padding: 7px 0; color: #475569;'>副燈（空心）</td><td style='text-align: right;'><div style='font-weight: 700;'>{bt_bot.get('sub_ret', '--')}</div><div style='font-size: 11px; color: #94a3b8;'>{bt_bot.get('sub_count', '-- 次，60 日後')}</div></td><td style='text-align: right; color: #64748b;'>{bt_bot.get('base_60d', '--')}</td></tr>
                 </tbody>
             </table>
             <div style='color: #6366f1; font-size: 12px; font-weight: 500; padding-top: 10px; border-top: 1px solid #f1f5f9;'>
-                假警號：主燈 {bt_bot.get('false_main', '5 / 22 次')} · 副燈 {bt_bot.get('false_sub', '9 / 22 次')}
+                假警號：主燈 {bt_bot.get('false_main', '-- / -- 次')} · 副燈 {bt_bot.get('false_sub', '-- / -- 次')}
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -310,6 +310,11 @@ def render_page_market_monitor():
 
     if is_tech:
         render_tech_signal_radar(matrix)
+    else:
+        from monitor_modules.sp2270_engine import (
+            render_sp2270_signal_radar,
+        )
+        render_sp2270_signal_radar(matrix)
 
     # ----------------------------------------------------
     # 🌟 0-16 分市況動態診斷條
